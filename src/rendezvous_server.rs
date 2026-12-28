@@ -1349,7 +1349,10 @@ impl RendezvousServer {
     }
 
     #[inline]
-    fn get_server_sk(key: &str) -> ResultType<(String, Option<sign::SecretKey>)> {
+    /// Resolve the configured key into the public key clients must use.
+    /// Exposed so the account API can hand exactly this value to clients on
+    /// login, instead of requiring the key to be baked into every build.
+    pub fn get_server_sk(key: &str) -> ResultType<(String, Option<sign::SecretKey>)> {
         let mut out_sk = None;
         let mut key = key.to_owned();
         if let Ok(sk) = base64::decode(&key) {

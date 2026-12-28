@@ -34,12 +34,15 @@ fn main() -> ResultType<()> {
     let rmem = get_arg("rmem").parse::<usize>().unwrap_or(RMEM);
     let serial: i32 = get_arg("serial").parse().unwrap_or(0);
     crate::common::check_software_update();
-    RendezvousServer::start_with_bind(
-        bind_addr,
-        port,
-        serial,
-        &get_arg_or("key", "-".to_owned()),
-        rmem,
-    )?;
+    let default_api_port = port.saturating_sub(2).max(1);
+    let api_port: u16 = get_arg_or("API_PORT", default_api_port.to_string())
+        .parse()
+        .unwrap_or(default_api_port as u16);
+    let raw_key = get_arg_or("key", "-".to_owned());
+    // The account API delivers the very same public key that hbbs uses, so
+    // clients only need the server address compiled in.
+    let (server_key, _) = RendezvousServer::get_server_sk(&raw_key)?;
+    hbbs::api::start(bind_addr, api_port, server_key);
+    RendezvousServer::start_with_bind(bind_addr, port, serial, &raw_key, rmem)?;
     Ok(())
 }

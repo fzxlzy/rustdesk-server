@@ -1,0 +1,142 @@
+name: Verify server
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "libs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - ".github/workflows/verify.yml"
+  push:
+    branches:
+      - "**"
+    paths:
+      - "src/**"
+      - "libs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build.rs"
+      - ".github/workflows/verify.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.75"
+
+jobs:
+  check-and-test:
+    name: cargo check and test
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            libclang-dev \
+            libsodium-dev \
+            openssl \
+            pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Check all targets
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Run tests
+        run: cargo test --locked --workspace
+
+      - name: Build server binaries
+        run: cargo build --locked --bins
+
+      - name: Smoke test account API over HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_DIR="$RUNNER_TEMP/rustdesk-smoke"
+          BIN_DIR="$GITHUB_WORKSPACE/target/debug"
+          mkdir -p "$SMOKE_DIR"
+          cd "$SMOKE_DIR"
+
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj '/CN=localhost' \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+            -keyout server.key -out server.crt >/dev/null 2>&1
+          export DB_URL="$SMOKE_DIR/db.sqlite3"
+          export API_SECRET="github-actions-smoke-secret"
+          export API_TLS_CERT="$SMOKE_DIR/server.crt"
+          export API_TLS_KEY="$SMOKE_DIR/server.key"
+
+          "$BIN_DIR/rustdesk-utils" init alice 'correct-password'
+          "$BIN_DIR/hbbs" -b 127.0.0.1 -p 23116 -r 127.0.0.1:23117 >hbbs.log 2>&1 &
+          HBBS_PID=$!
+          "$BIN_DIR/hbbr" -b 127.0.0.1 -p 23117 >hbbr.log 2>&1 &
+          HBBR_PID=$!
+          trap 'kill "$HBBS_PID" "$HBBR_PID" 2>/dev/null || true' EXIT
+          API="https://127.0.0.1:23114/api"
+
+          curl -kfsS --retry 30 --retry-connrefused --retry-delay 1 \
+            "$API/health" | python3 -c 'import json,sys; assert json.load(sys.stdin)["status"] == "ok"'
+          if curl -ksS --max-time 3 "http://127.0.0.1:23114/api/health" >/dev/null 2>&1; then
+            echo "API unexpectedly accepts plaintext HTTP" >&2
+            exit 1
+          fi
+
+          LOGIN_JSON=$(curl -kfsS -H 'Content-Type: application/json' \
+            -d '{"username":"alice","password":"correct-password","id":"123456789","uuid":"test-uuid","deviceInfo":{"os":"linux","name":"ci-device","username":"alice"}}' \
+            "$API/login")
+          TOKEN=$(printf '%s' "$LOGIN_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["type"] == "access_token"; print(d["access_token"])')
+          printf '%s' "$LOGIN_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); key=d["key"].strip(); assert key; assert key == open("id_ed25519.pub").read().strip(); assert d["user"]["name"] == "alice"'
+
+          AB_GUID=$(curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" \
+            "$API/ab/personal" | python3 -c 'import json,sys; print(json.load(sys.stdin)["guid"])')
+          curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" \
+            "$API/ab/peers?current=1&pageSize=100&ab=$AB_GUID" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"] == 1; assert d["data"][0]["id"] == "123456789"; assert d["data"][0]["status"] == 1'
+
+          curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"id":"123456789","uuid":""}' "$API/currentUser" | \
+            python3 -c 'import json,sys; import json as j; d=json.load(sys.stdin); assert d["name"] == "alice"; assert d["key"].strip()'
+
+          curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" "$API/logout" >/dev/null
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" "$API/ab/personal")
+          test "$STATUS" = "401"
+
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"username":"alice","password":"wrong-password"}' "$API/login")
+          test "$STATUS" = "401"
+          for _ in 1 2 3 4; do
+            STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+              -d '{"username":"alice","password":"wrong-password"}' "$API/login")
+            test "$STATUS" = "401"
+          done
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"username":"alice","password":"wrong-password"}' "$API/login")
+          test "$STATUS" = "429"
+          echo "HTTPS account API smoke test passed"

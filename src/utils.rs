@@ -14,7 +14,10 @@ fn print_help() {
 Available Commands:
     genkeypair                                   Generate a new keypair
     validatekeypair [public key] [secret key]    Validate an existing keypair
-    doctor [rustdesk-server]                     Check for server connection problems"
+    doctor [rustdesk-server]                     Check for server connection problems
+    adduser [username] [password]                Create an account for the account API
+    init [username] [password]                   One-shot setup: API secret + first account
+                                                 (omit password to generate a random one)"
     );
     process::exit(0x0001);
 }
@@ -164,6 +167,35 @@ fn main() {
                 error_then_help("You must supply the rustdesk-server address");
             }
             doctor(args[2].as_str());
+        }
+        "adduser" => {
+            if args.len() <= 3 {
+                error_then_help("You must supply username and password");
+            }
+            if let Err(e) = hbbs::api::create_user_cli(&args[2], &args[3], true) {
+                println!("ERROR: {e}");
+                process::exit(0x0001);
+            }
+            println!("User '{}' created", args[2]);
+        }
+        "init" => {
+            let username = args.get(2).map(|s| s.as_str()).unwrap_or("admin");
+            let password = args
+                .get(3)
+                .cloned()
+                .unwrap_or_else(hbbs::api::random_password);
+            match hbbs::api::init_cli(username, &password) {
+                Ok(0) => {
+                    println!("Initialized. API secret: api_secret.key");
+                    println!("Account: {username} / {password}");
+                    println!("Keep this password, it is only shown once.");
+                }
+                Ok(n) => println!("Already initialized ({n} account(s)); nothing to do."),
+                Err(e) => {
+                    println!("ERROR: {e}");
+                    process::exit(0x0001);
+                }
+            }
         }
         _ => print_help(),
     }

@@ -253,6 +253,7 @@ ExecStart=/usr/bin/hbbs
 
 | Port | Proto | Server | Purpose |
 |---|---|---|---|
+| 21114 | TCP | hbbs | Account login / address book API (`PORT-2`, see below) |
 | 21115 | TCP | hbbs | NAT type test (`PORT-1`) |
 | 21116 | TCP + UDP | hbbs | ID registration / rendezvous / hole punching (`PORT`) |
 | 21117 | TCP | hbbr | Relay (`hbbr PORT`) |
@@ -261,3 +262,69 @@ ExecStart=/usr/bin/hbbs
 
 Ports 21118/21119 are only needed for the web client; you can omit them
 otherwise.
+
+---
+
+## Account API (personal organization)
+
+`hbbs` also serves the account-login and address-book API that the RustDesk
+Flutter client already implements. It listens on `PORT-2` (21114 by default),
+which is exactly the address the client derives from its custom rendezvous
+server, so no client-side code change is needed.
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_PORT` | `PORT-2` (21114) | Listening port of the account API. |
+| `API_TLS_CERT` | *(none)* | PEM certificate chain for HTTPS. Must be configured together with `API_TLS_KEY`. Use a certificate trusted by client devices (public CA or an internal CA installed in their trust store). |
+| `API_TLS_KEY` | *(none)* | PEM private key matching `API_TLS_CERT`. Restrict file permissions and back it up securely. When both are unset the API warns and serves plain HTTP. |
+| `API_SECRET` | *(generated)* | Secret used to sign access tokens. When unset, a random key is written to `api_secret.key` in the working directory. Keep this file when deploying, otherwise existing tokens are invalidated. |
+| `API_ADMIN_USER` | `admin` | Bootstrap account name, created only when the account table is empty. |
+| `API_ADMIN_PASSWORD` | *(none)* | When set and no account exists, creates the bootstrap account on startup. Prefer `rustdesk-utils adduser` instead of keeping a password in the environment. |
+
+Create accounts with:
+
+```bash
+rustdesk-utils adduser alice 'a-strong-password'
+```
+
+The client reports its own `id`, `uuid` and `deviceInfo` on `POST /api/login`
+and `POST /api/currentUser`. Every device is (re)assigned to the account that
+logged in, and `POST /api/ab/peers` returns exactly those devices. After the
+first successful connection with "remember password", the client syncs its
+connection hash through `PUT /api/ab/peer/update/<guid>`; from then on any
+device of the same account connects without typing a password.
+
+Endpoints: `/api/login`, `/api/login-options`, `/api/currentUser`,
+`/api/logout`, `/api/ab/personal`, `/api/ab/shared/profiles`, `/api/ab/peers`,
+`/api/ab/tags/:guid`, `/api/ab/settings`, `/api/ab/peer/update/:guid`,
+`/api/heartbeat`. Tokens are JWTs valid for 30 days and are revoked on logout.
+
+New tables in the same SQLite database: `api_user`, `api_device`, `api_token`.
+
+### HTTPS and login protection
+
+For anything outside a trusted lab network, enable TLS directly in hbbs:
+
+```bash
+API_TLS_CERT=/etc/rustdesk/tls/fullchain.pem \
+API_TLS_KEY=/etc/rustdesk/tls/privkey.pem \
+hbbs -r rd.example.com:21117
+```
+
+Then build the client with `python private_build.py --host rd.example.com --api https://rd.example.com:21114`.
+The certificate hostname must match the API hostname. A self-signed certificate
+is useful for a smoke test, but normal clients will reject it unless its CA is
+installed in the operating system trust store. Do not disable certificate
+validation in production.
+
+Login attempts are limited to five failures per source IP and per username in a
+rolling one-hour window; exceeding the limit returns HTTP 429 and blocks that
+key for five minutes. Successful login clears the counters. State is in memory,
+so a service restart resets it; this is brute-force protection, not a durable
+account-lockout policy. Bcrypt verification runs on a blocking worker pool so
+password checks do not stall the async API workers.
+
+Device online status comes from hbbs's `peer` table. Before the first hbbs
+registration it falls back to the informational `/api/heartbeat` timestamp,
+with a two-minute timeout. Heartbeats are unauthenticated and must never be
+used for authorization.

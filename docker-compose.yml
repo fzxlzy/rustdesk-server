@@ -1,5 +1,16 @@
 version: '3'
 
+# Private build: use the locally built image (it contains the account API).
+# Build it once with: docker build -f docker/Dockerfile -t rustdesk-server-private:local .
+# The three binaries (hbbs, hbbr, rustdesk-utils) must have been copied into
+# docker/rootfs/usr/bin/ before building; see docs/PRIVATE_DEPLOYMENT.md.
+#
+# No KEY is needed: hbbs generates and persists its key pair under /data and
+# the account API delivers the public key after login. RELAY defaults to the
+# same host if omitted. For production, mount a trusted PEM certificate and set
+# API_TLS_CERT / API_TLS_KEY on hbbs, then build the client with
+# --api https://<host>:21114. Plain HTTP is for isolated testing only.
+
 networks:
   rustdesk-net:
     external: false
@@ -7,15 +18,23 @@ networks:
 services:
   hbbs:
     container_name: hbbs
+    image: rustdesk-server-private:local
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
     ports:
+      - 21114:21114   # account / address-book API
       - 21115:21115
       - 21116:21116
       - 21116:21116/udp
       - 21118:21118
-    image: rustdesk/rustdesk-server:latest
-    command: hbbs -r rustdesk.example.com:21117
+    environment:
+      RELAY: rustdesk.example.com:21117
+      # API_TLS_CERT: /data/tls/fullchain.pem
+      # API_TLS_KEY: /data/tls/privkey.pem
     volumes:
-      - ./data:/root
+      - ./data:/data
+      # - ./tls:/data/tls:ro
     networks:
       - rustdesk-net
     depends_on:
@@ -24,13 +43,14 @@ services:
 
   hbbr:
     container_name: hbbr
+    image: rustdesk-server-private:local
     ports:
       - 21117:21117
       - 21119:21119
-    image: rustdesk/rustdesk-server:latest
-    command: hbbr
+    environment:
+      RELAY: rustdesk.example.com:21117
     volumes:
-      - ./data:/root
+      - ./data:/data
     networks:
       - rustdesk-net
     restart: unless-stopped
