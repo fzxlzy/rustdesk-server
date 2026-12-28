@@ -52,7 +52,7 @@ jobs:
             cmake \
             libclang-dev \
             libsodium-dev \
-            openssl \
+            libssl-dev \
             pkg-config
 
       - name: Install Rust toolchain
