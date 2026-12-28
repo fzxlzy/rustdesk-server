@@ -30,7 +30,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_VERSION: "1.75"
+  RUST_VERSION: "stable"
 
 jobs:
   check-and-test:
