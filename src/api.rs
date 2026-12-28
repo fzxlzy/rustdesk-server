@@ -28,11 +28,20 @@ const SECRET_FILE: &str = "api_secret.key";
 const LOGIN_FAILURE_LIMIT: u32 = 5;
 const LOGIN_BLOCK_SECS: u64 = 5 * 60;
 
-#[derive(Default)]
 struct LoginAttempt {
     failures: u32,
     window_started: Instant,
     blocked_until: Option<Instant>,
+}
+
+impl Default for LoginAttempt {
+    fn default() -> Self {
+        Self {
+            failures: 0,
+            window_started: Instant::now(),
+            blocked_until: None,
+        }
+    }
 }
 
 static LOGIN_ATTEMPTS: OnceLock<Mutex<HashMap<(IpAddr, String), LoginAttempt>>> = OnceLock::new();
