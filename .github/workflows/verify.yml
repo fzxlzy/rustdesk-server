@@ -112,7 +112,7 @@ jobs:
             -d '{"username":"alice","password":"correct-password","id":"123456789","uuid":"test-uuid","deviceInfo":{"os":"linux","name":"ci-device","username":"alice"}}' \
             "$API/login")
           TOKEN=$(printf '%s' "$LOGIN_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["type"] == "access_token"; print(d["access_token"])')
-          printf '%s' "$LOGIN_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); key=d["key"].strip(); assert key; assert key == open("id_ed25519.pub").read().strip(); assert d["user"]["name"] == "alice"'
+          printf '%s' "$LOGIN_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); key=d["key"].strip(); assert key; assert key == open("id_ed25519.pub").read().strip(); assert d["user"]["name"] == "alice"; assert d["rendezvous_server"] == "127.0.0.1"; assert d["relay_server"] == "127.0.0.1:23117"'
 
           AB_GUID=$(curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" \
             "$API/ab/personal" | python3 -c 'import json,sys; print(json.load(sys.stdin)["guid"])')
@@ -122,7 +122,7 @@ jobs:
 
           curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
             -d '{"id":"123456789","uuid":""}' "$API/currentUser" | \
-            python3 -c 'import json,sys; import json as j; d=json.load(sys.stdin); assert d["name"] == "alice"; assert d["key"].strip()'
+            python3 -c 'import json,sys; import json as j; d=json.load(sys.stdin); assert d["name"] == "alice"; assert d["key"].strip(); assert d["rendezvous_server"] == "127.0.0.1"; assert d["relay_server"] == "127.0.0.1:23117"'
 
           curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" "$API/logout" >/dev/null
           STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -X POST \
@@ -146,7 +146,7 @@ jobs:
           test "$STATUS" = "400"
           REGISTER_JSON=$(curl -kfsS -H 'Content-Type: application/json' \
             -d '{"username":"bob","password":"bob-password","token":"smoke-invite-code"}' "$API/register")
-          printf '%s' "$REGISTER_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["access_token"]; assert d["key"].strip(); assert d["user"]["name"] == "bob"'
+          printf '%s' "$REGISTER_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["access_token"]; assert d["key"].strip(); assert d["user"]["name"] == "bob"; assert d["rendezvous_server"] == "127.0.0.1"; assert d["relay_server"] == "127.0.0.1:23117"'
           STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
             -d '{"username":"bob","password":"bob-password","token":"smoke-invite-code"}' "$API/register")
           test "$STATUS" = "409"

@@ -6,10 +6,11 @@ version: '3'
 # docker/rootfs/usr/bin/ before building; see docs/PRIVATE_DEPLOYMENT.md.
 #
 # No KEY is needed: hbbs generates and persists its key pair under /data and
-# the account API delivers the public key after login. RELAY defaults to the
-# same host if omitted. For production, mount a trusted PEM certificate and set
-# API_TLS_CERT / API_TLS_KEY on hbbs, then build the client with
-# --api https://<host>:21114. Plain HTTP is for isolated testing only.
+# the account API delivers the public key after login. The API also delivers
+# the hbbs/relay hosts, derived from RELAY (passed to hbbs as -r), so moving
+# servers never needs a client rebuild. For production, mount a trusted PEM
+# certificate and set API_TLS_CERT / API_TLS_KEY on hbbs, then build the client
+# with --api https://<host>:21114. Plain HTTP is for isolated testing only.
 
 networks:
   rustdesk-net:
@@ -34,6 +35,10 @@ services:
       # API_TLS_KEY: /data/tls/privkey.pem
       # Enable self-service sign-up at https://<host>:21114/register:
       # API_REGISTER_TOKEN: change-this-invitation-code
+      # Override the hosts delivered to clients on login (normally derived
+      # from RELAY above); useful when hbbs/hbbr are on different hosts:
+      # API_RENDEZVOUS_SERVER: rustdesk.example.com
+      # API_RELAY_SERVER: rustdesk.example.com:21117
     volumes:
       - ./data:/data
       # - ./tls:/data/tls:ro

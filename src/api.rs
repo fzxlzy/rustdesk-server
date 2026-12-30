@@ -153,11 +153,94 @@ struct ApiState {
     db: Database,
     secret: String,
     /// hbbs public key, delivered to clients after a successful login so the
-    /// only thing that has to be configured on a client is the server address.
+    /// only thing that has to be configured on a client is the API address.
     server_key: String,
+    /// Rendezvous (ID) server host delivered on login, applied to the client's
+    /// `custom-rendezvous-server` option.
+    rendezvous_server: String,
+    /// Relay server host delivered on login, applied to the client's
+    /// `relay-server` option.
+    relay_server: String,
 }
 
 static STATE: OnceLock<ApiState> = OnceLock::new();
+
+/// Resolve the network settings handed out on login.
+///
+/// A private client only has the API address baked in; everything else (hbbs
+/// host, relay host, public key) comes from here. Set `API_RENDEZVOUS_SERVER`
+/// and/or `API_RELAY_SERVER` when hbbs/hbbr are not reachable at their default
+/// ports on the same host. Otherwise they fall back to hbbs' `-r` /
+/// `--relay-servers` argument (which Docker exposes as `RELAY`), so a normal
+/// deployment needs no extra configuration.
+fn server_settings() -> (String, String) {
+    let relay_arg = crate::common::get_arg("relay-servers");
+    let first_relay = relay_arg
+        .split(',')
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+
+    let rendezvous = crate::common::get_arg("API_RENDEZVOUS_SERVER");
+    let relay = crate::common::get_arg("API_RELAY_SERVER");
+    let rendezvous = if rendezvous.is_empty() {
+        host_only(&first_relay)
+    } else {
+        rendezvous
+    };
+    let relay = if relay.is_empty() {
+        if first_relay.is_empty() {
+            rendezvous.clone()
+        } else {
+            first_relay
+        }
+    } else {
+        relay
+    };
+    (rendezvous, relay)
+}
+
+/// Strip a trailing `:port`, keeping bracketed IPv6 hosts intact.
+fn host_only(server: &str) -> String {
+    let s = server.trim();
+    if let Some(rest) = s.strip_prefix('[') {
+        return rest
+            .split(']')
+            .next()
+            .map(|h| format!("[{h}]"))
+            .unwrap_or_default();
+    }
+    match s.rsplit_once(':') {
+        Some((host, port))
+            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            host.to_owned()
+        }
+        _ => s.to_owned(),
+    }
+}
+
+/// Fields merged into login / register / currentUser responses so the client
+/// can point itself at the right hbbs/hbbr without any build-time addresses.
+fn server_options(st: &ApiState) -> Value {
+    json!({
+        "key": st.server_key,
+        "rendezvous_server": st.rendezvous_server,
+        "relay_server": st.relay_server,
+    })
+}
+
+/// Like `ok`, but always attaches the login-delivered server settings.
+fn ok_with_server(st: &ApiState, mut payload: Value) -> Response {
+    let opts = server_options(st);
+    if let (Some(dst), Some(src)) = (payload.as_object_mut(), opts.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    ok(payload)
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Claims {
@@ -383,17 +466,20 @@ async fn login(
     if let Err(e) = st.db.store_api_token(&token, user.id).await {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
-    ok(json!({
-        "access_token": token,
-        "type": "access_token",
-        "tfa_type": "",
-        "secret": "",
-        "user": user_payload(&user),
-        // The client applies this to its `key` option, so no key needs to be
-        // distributed with the installer. Key rotation is a server-side only
-        // change: every client picks up the new value at its next login.
-        "key": st.server_key,
-    }))
+    // The client applies these to its `key`, `custom-rendezvous-server` and
+    // `relay-server` options, so the installer only needs the API address.
+    // Rotating the key or moving hbbs/hbbr becomes a server-side only change:
+    // every client picks up the new values at its next login.
+    ok_with_server(
+        st,
+        json!({
+            "access_token": token,
+            "type": "access_token",
+            "tfa_type": "",
+            "secret": "",
+            "user": user_payload(&user),
+        }),
+    )
 }
 
 /// Self-service sign-up. Disabled unless `API_REGISTER_TOKEN` is set; that
@@ -473,12 +559,14 @@ async fn register(
     }
     record_register_success(addr.ip());
     log::info!("Self-registered account '{}'", req.username);
-    ok(json!({
-        "access_token": token,
-        "type": "access_token",
-        "user": { "name": req.username, "is_admin": false },
-        "key": st.server_key,
-    }))
+    ok_with_server(
+        st,
+        json!({
+            "access_token": token,
+            "type": "access_token",
+            "user": { "name": req.username, "is_admin": false },
+        }),
+    )
 }
 
 async fn register_page() -> Response {
@@ -559,13 +647,10 @@ async fn current_user(headers: HeaderMap, Json(req): Json<CurrentUserRequest>) -
     {
         log::warn!("Failed to refresh device {}: {}", req.id, e);
     }
-    // Also refresh the key on session restore (token persisted locally), so a
-    // rotated server key reaches clients that do not log in again.
-    let mut payload = user_payload(&user);
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("key".to_owned(), json!(st.server_key));
-    }
-    ok(payload)
+    // Also refresh the server settings on session restore (token persisted
+    // locally), so a rotated key or a moved hbbs/hbbr reaches clients that
+    // never log in again.
+    ok_with_server(st, user_payload(&user))
 }
 
 async fn logout(headers: HeaderMap) -> Response {
@@ -763,9 +848,9 @@ async fn ensure_bootstrap_user(db: &Database) {
     }
 }
 
-/// Starts the API server on a dedicated thread. `port` defaults to 21114,
-/// which is what the client derives from the rendezvous server address.
-/// `server_key` is the hbbs public key handed out on login / session refresh.
+/// Starts the API server on a dedicated thread. `port` defaults to 21114.
+/// `server_key` is the hbbs public key handed out on login / session refresh,
+/// together with the rendezvous and relay hosts resolved by `server_settings`.
 pub fn start(bind: Option<IpAddr>, port: u16, server_key: String) {
     std::thread::spawn(move || {
         let rt = match hbb_common::tokio::runtime::Runtime::new() {
@@ -792,11 +877,19 @@ pub fn start(bind: Option<IpAddr>, port: u16, server_key: String) {
                     return;
                 }
             };
+            let (rendezvous_server, relay_server) = server_settings();
+            log::info!(
+                "API will deliver rendezvous={:?}, relay={:?} on login",
+                rendezvous_server,
+                relay_server
+            );
             if STATE
                 .set(ApiState {
                     db,
                     secret,
                     server_key,
+                    rendezvous_server,
+                    relay_server,
                 })
                 .is_err()
             {

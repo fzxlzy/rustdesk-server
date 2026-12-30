@@ -268,9 +268,11 @@ otherwise.
 ## Account API (personal organization)
 
 `hbbs` also serves the account-login and address-book API that the RustDesk
-Flutter client already implements. It listens on `PORT-2` (21114 by default),
-which is exactly the address the client derives from its custom rendezvous
-server, so no client-side code change is needed.
+Flutter client already implements. It listens on `PORT-2` (21114 by default).
+A private client has only this API address compiled in; **every other
+connection setting (hbbs public key, rendezvous host, relay host) is delivered
+by the API in the login / session-restore response**, so moving or rotating
+servers never requires rebuilding the installer.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -281,6 +283,34 @@ server, so no client-side code change is needed.
 | `API_ADMIN_USER` | `admin` | Bootstrap account name, created only when the account table is empty. |
 | `API_ADMIN_PASSWORD` | *(none)* | When set and no account exists, creates the bootstrap account on startup. Prefer `rustdesk-utils adduser` instead of keeping a password in the environment. |
 | `API_REGISTER_TOKEN` | *(none)* | Invitation code that enables self-service account creation. **Empty (default) means registration is closed.** When set, `GET /register` serves a sign-up page and `POST /api/register` accepts new accounts only with a matching token. |
+| `API_RENDEZVOUS_SERVER` | *(derived)* | hbbs (ID/rendezvous) host delivered on login and applied to `custom-rendezvous-server`. Defaults to the host part of `-r` / `--relay-servers` (`RELAY` in Docker). Set explicitly when hbbs uses a non-default port or lives on another host. |
+| `API_RELAY_SERVER` | *(derived)* | hbbr host delivered on login and applied to `relay-server`. Defaults to `-r` / `--relay-servers` (`RELAY`), and to `API_RENDEZVOUS_SERVER` when that is also empty. |
+
+### Login-delivered client configuration
+
+`/api/login`, `/api/register` (when enabled) and `/api/currentUser` return
+three extra fields besides the token and user payload:
+
+```json
+{
+  "key": "<contents of id_ed25519.pub>",
+  "rendezvous_server": "rd.example.com",
+  "relay_server": "rd.example.com:21117"
+}
+```
+
+The Flutter client writes them to `key`, `custom-rendezvous-server` and
+`relay-server` in one `mainSetOptions` call; `CheckIfRestart` then restarts the
+rendezvous mediator so the values take effect immediately. Upstream clients
+ignore unknown fields, so responses remain compatible.
+
+`key` always comes from the real key pair hbbs uses, so rotating
+`id_ed25519` / `id_ed25519.pub` under `/data` and restarting hbbs is enough —
+clients pick up the new key at their next login or session restore. The two
+host fields come from `API_RENDEZVOUS_SERVER` / `API_RELAY_SERVER`, falling
+back to `-r` / `--relay-servers`. **With the standard Docker `RELAY` setting no
+extra configuration is needed.** If nothing is configured the fields are empty
+and the client keeps whatever it already has.
 
 ### Creating accounts
 

@@ -39,8 +39,8 @@ fn main() -> ResultType<()> {
         .parse()
         .unwrap_or(default_api_port as u16);
     let raw_key = get_arg_or("key", "-".to_owned());
-    // The account API delivers the very same public key that hbbs uses, so
-    // clients only need the server address compiled in.
+    // The account API delivers the very same public key hbbs uses, plus the
+    // rendezvous/relay hosts, so clients only need the API address compiled in.
     let (server_key, _) = RendezvousServer::get_server_sk(&raw_key)?;
     hbbs::api::start(bind_addr, api_port, server_key);
     RendezvousServer::start_with_bind(bind_addr, port, serial, &raw_key, rmem)?;
