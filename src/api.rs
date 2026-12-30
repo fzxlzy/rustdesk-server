@@ -27,6 +27,7 @@ const TOKEN_TTL_SECS: i64 = 30 * 24 * 3600;
 const SECRET_FILE: &str = "api_secret.key";
 const LOGIN_FAILURE_LIMIT: u32 = 5;
 const LOGIN_BLOCK_SECS: u64 = 5 * 60;
+const REGISTER_MIN_PASSWORD_LEN: usize = 8;
 
 struct LoginAttempt {
     failures: u32,
@@ -102,6 +103,52 @@ fn record_login_success(ip: IpAddr, username: &str) {
     }
 }
 
+/// Registration attempts are throttled per source IP, independently of login
+/// attempts, so a burst of account creation cannot be used to spam the DB.
+fn register_attempts() -> &'static Mutex<HashMap<IpAddr, LoginAttempt>> {
+    static ATTEMPTS: OnceLock<Mutex<HashMap<IpAddr, LoginAttempt>>> = OnceLock::new();
+    ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_allowed(ip: IpAddr) -> bool {
+    let Ok(attempts) = register_attempts().lock() else {
+        return false;
+    };
+    attempts
+        .get(&ip)
+        .and_then(|a| a.blocked_until)
+        .map_or(true, |until| until <= Instant::now())
+}
+
+fn record_register_failure(ip: IpAddr) {
+    let Ok(mut attempts) = register_attempts().lock() else {
+        return;
+    };
+    let now = Instant::now();
+    attempts.retain(|_, a| {
+        a.blocked_until.map_or(false, |until| until > now)
+            || now.duration_since(a.window_started) < Duration::from_secs(3600)
+    });
+    let attempt = attempts.entry(ip).or_insert_with(|| LoginAttempt {
+        window_started: now,
+        ..LoginAttempt::default()
+    });
+    if attempt.blocked_until.map_or(false, |until| until > now) {
+        return;
+    }
+    attempt.failures = attempt.failures.saturating_add(1);
+    if attempt.failures >= LOGIN_FAILURE_LIMIT {
+        attempt.blocked_until = Some(now + Duration::from_secs(LOGIN_BLOCK_SECS));
+    }
+}
+
+fn record_register_success(ip: IpAddr) {
+    let Ok(mut attempts) = register_attempts().lock() else {
+        return;
+    };
+    attempts.remove(&ip);
+}
+
 struct ApiState {
     db: Database,
     secret: String,
@@ -138,6 +185,17 @@ struct CurrentUserRequest {
     id: String,
     #[serde(default)]
     uuid: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RegisterRequest {
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+    /// Invitation code; must equal API_REGISTER_TOKEN.
+    #[serde(default)]
+    token: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -338,6 +396,145 @@ async fn login(
     }))
 }
 
+/// Self-service sign-up. Disabled unless `API_REGISTER_TOKEN` is set; that
+/// value then acts as an invitation code that members must supply.
+fn register_token() -> String {
+    crate::common::get_arg("API_REGISTER_TOKEN")
+}
+
+fn validate_new_account(username: &str, password: &str) -> Result<(), &'static str> {
+    if !(3..=32).contains(&username.len())
+        || !username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err("Username must be 3-32 characters: letters, digits, _, - or .");
+    }
+    if password.len() < REGISTER_MIN_PASSWORD_LEN {
+        return Err("Password must be at least 8 characters");
+    }
+    Ok(())
+}
+
+async fn register(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(req): Json<RegisterRequest>,
+) -> Response {
+    let expected = register_token();
+    if expected.is_empty() {
+        return fail(StatusCode::NOT_FOUND, "Self-service registration is disabled");
+    }
+    if req.token != expected {
+        record_register_failure(addr.ip());
+        return fail(StatusCode::FORBIDDEN, "Invalid invitation code");
+    }
+    if !register_allowed(addr.ip()) {
+        return fail(StatusCode::TOO_MANY_REQUESTS, "Too many attempts");
+    }
+    if let Err(e) = validate_new_account(&req.username, &req.password) {
+        record_register_failure(addr.ip());
+        return fail(StatusCode::BAD_REQUEST, e);
+    }
+    let st = match state() {
+        Ok(st) => st,
+        Err(r) => return r,
+    };
+    match st.db.get_api_user_by_name(&req.username).await {
+        Ok(Some(_)) => {
+            record_register_failure(addr.ip());
+            return fail(StatusCode::CONFLICT, "Username already exists");
+        }
+        Ok(None) => {}
+        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+    let password = req.password.clone();
+    let hash = match hbb_common::tokio::task::spawn_blocking(move || {
+        bcrypt::hash(&password, bcrypt::DEFAULT_COST)
+    })
+    .await
+    {
+        Ok(Ok(hash)) => hash,
+        _ => return fail(StatusCode::INTERNAL_SERVER_ERROR, "Failed to hash password"),
+    };
+    let user_id = match st
+        .db
+        .create_api_user(&req.username, &hash, &req.username, false)
+        .await
+    {
+        Ok(id) => id,
+        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    let token = match make_token(&st.secret, user_id) {
+        Ok(token) => token,
+        Err(r) => return r,
+    };
+    if let Err(e) = st.db.store_api_token(&token, user_id).await {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    }
+    record_register_success(addr.ip());
+    log::info!("Self-registered account '{}'", req.username);
+    ok(json!({
+        "access_token": token,
+        "type": "access_token",
+        "user": { "name": req.username, "is_admin": false },
+        "key": st.server_key,
+    }))
+}
+
+async fn register_page() -> Response {
+    let body = if register_token().is_empty() {
+        REGISTER_DISABLED_HTML
+    } else {
+        REGISTER_PAGE_HTML
+    };
+    let mut resp = body.into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        "text/html; charset=utf-8".parse().unwrap(),
+    );
+    resp
+}
+
+const REGISTER_DISABLED_HTML: &str = r#"<!doctype html><html lang="zh"><meta charset="utf-8">
+<title>创建账号</title><body style="font-family:system-ui,sans-serif;max-width:420px;margin:10vh auto;padding:24px">
+<h2>创建账号</h2><p>当前服务器未开放自助注册。请联系管理员为你创建账号。</p></body></html>"#;
+
+const REGISTER_PAGE_HTML: &str = r#"<!doctype html><html lang="zh"><meta charset="utf-8">
+<title>创建账号</title>
+<body style="font-family:system-ui,sans-serif;max-width:420px;margin:8vh auto;padding:24px">
+<h2>创建账号</h2>
+<p style="color:#555">创建后即可在 RustDesk 客户端用账号密码登录。</p>
+<form id="f" style="display:grid;gap:12px">
+  <label>用户名<input id="u" required autocomplete="username" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+  <label>密码（至少 8 位）<input id="p" type="password" required minlength="8" autocomplete="new-password" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+  <label>确认密码<input id="p2" type="password" required style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+  <label>邀请码<input id="t" required style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+  <button type="submit" style="padding:10px;font-size:15px">创建账号</button>
+</form>
+<p id="msg" style="margin-top:16px"></p>
+<script>
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('msg');
+  const p = document.getElementById('p').value;
+  if (p !== document.getElementById('p2').value) { msg.textContent = '两次密码不一致'; return; }
+  msg.textContent = '正在创建...';
+  try {
+    const r = await fetch('/api/register', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        username: document.getElementById('u').value.trim(),
+        password: p, token: document.getElementById('t').value.trim()
+      })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    msg.textContent = '创建成功，请回到 RustDesk 客户端登录。';
+    document.getElementById('f').style.display = 'none';
+  } catch (err) { msg.textContent = '失败：' + err.message; }
+});
+</script></body></html>"#;
+
 async fn login_options() -> Response {
     ok(json!([]))
 }
@@ -504,6 +701,8 @@ async fn accepted() -> Response {
 fn router() -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/register", get(register_page))
+        .route("/api/register", post(register))
         .route("/api/login", post(login))
         .route("/api/login-options", get(login_options))
         .route("/api/currentUser", post(current_user))
@@ -668,6 +867,38 @@ pub fn init_cli(username: &str, password: &str) -> ResultType<i64> {
             db.create_api_user(username, &hash, username, true).await?;
         }
         Ok(existing)
+    })
+}
+
+/// Account listing for `rustdesk-utils listusers`.
+pub fn list_users_cli() -> ResultType<Vec<String>> {
+    let rt = hbb_common::tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let db_url = crate::common::get_arg_or("DB_URL", "db_v2.sqlite3".to_owned());
+        let db = Database::new(&db_url).await?;
+        Ok(db
+            .list_api_users()
+            .await?
+            .into_iter()
+            .map(|u| {
+                if u.is_admin {
+                    format!("{} (admin)", u.username)
+                } else {
+                    u.username
+                }
+            })
+            .collect())
+    })
+}
+
+/// Password change for `rustdesk-utils passwd`.
+pub fn passwd_cli(username: &str, password: &str) -> ResultType<bool> {
+    let hash = bcrypt::hash(password, bcrypt::DEFAULT_COST)?;
+    let rt = hbb_common::tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let db_url = crate::common::get_arg_or("DB_URL", "db_v2.sqlite3".to_owned());
+        let db = Database::new(&db_url).await?;
+        db.update_api_user_password(username, &hash).await
     })
 }
 

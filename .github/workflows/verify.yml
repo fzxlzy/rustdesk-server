@@ -91,6 +91,7 @@ jobs:
           export API_SECRET="github-actions-smoke-secret"
           export API_TLS_CERT="$SMOKE_DIR/server.crt"
           export API_TLS_KEY="$SMOKE_DIR/server.key"
+          export API_REGISTER_TOKEN="smoke-invite-code"
 
           "$BIN_DIR/rustdesk-utils" init alice 'correct-password'
           "$BIN_DIR/hbbs" -b 127.0.0.1 -p 23116 -r 127.0.0.1:23117 >hbbs.log 2>&1 &
@@ -127,6 +128,31 @@ jobs:
           STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $TOKEN" "$API/ab/personal")
           test "$STATUS" = "401"
+
+          # Self-service account creation channel (invitation-code protected).
+          REGISTER_PAGE=$(curl -kfsS "https://127.0.0.1:23114/register")
+          case "$REGISTER_PAGE" in
+            *创建账号*) ;;
+            *) echo "register page missing" >&2; exit 1 ;;
+          esac
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"username":"bob","password":"bob-password","token":""}' "$API/register")
+          test "$STATUS" = "403"
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"username":"bob","password":"bob-password","token":"wrong"}' "$API/register")
+          test "$STATUS" = "403"
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"username":"bob","password":"short","token":"smoke-invite-code"}' "$API/register")
+          test "$STATUS" = "400"
+          REGISTER_JSON=$(curl -kfsS -H 'Content-Type: application/json' \
+            -d '{"username":"bob","password":"bob-password","token":"smoke-invite-code"}' "$API/register")
+          printf '%s' "$REGISTER_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["access_token"]; assert d["key"].strip(); assert d["user"]["name"] == "bob"'
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"username":"bob","password":"bob-password","token":"smoke-invite-code"}' "$API/register")
+          test "$STATUS" = "409"
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"username":"bob","password":"bob-password"}' "$API/login")
+          test "$STATUS" = "200"
 
           STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
             -d '{"username":"alice","password":"wrong-password"}' "$API/login")

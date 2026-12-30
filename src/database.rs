@@ -273,6 +273,43 @@ impl Database {
         Ok(row.get("id"))
     }
 
+    /// Accounts for `rustdesk-utils listusers`.
+    pub async fn list_api_users(&self) -> ResultType<Vec<ApiUser>> {
+        let mut conn = self.pool.get().await?;
+        let rows = sqlx::query(
+            "select id, username, password_hash, display_name, is_admin, ab_guid from api_user order by id",
+        )
+        .fetch_all(conn.deref_mut())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ApiUser {
+                id: r.get("id"),
+                username: r.get("username"),
+                password_hash: r.get("password_hash"),
+                display_name: r.get("display_name"),
+                is_admin: r.get::<i64, _>("is_admin") != 0,
+                ab_guid: r.get("ab_guid"),
+            })
+            .collect())
+    }
+
+    /// Change a password for `rustdesk-utils passwd`. Returns false when no
+    /// such account exists. Existing tokens stay valid.
+    pub async fn update_api_user_password(
+        &self,
+        username: &str,
+        password_hash: &str,
+    ) -> ResultType<bool> {
+        let mut conn = self.pool.get().await?;
+        let res = sqlx::query("update api_user set password_hash = ? where username = ?")
+            .bind(password_hash)
+            .bind(username)
+            .execute(conn.deref_mut())
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// A client reports its own id/uuid on login and on `/api/currentUser`; the
     /// device is (re)assigned to that account so the address book stays current.
     pub async fn register_api_device(

@@ -32,6 +32,8 @@ services:
       RELAY: rustdesk.example.com:21117
       # API_TLS_CERT: /data/tls/fullchain.pem
       # API_TLS_KEY: /data/tls/privkey.pem
+      # Enable self-service sign-up at https://<host>:21114/register:
+      # API_REGISTER_TOKEN: change-this-invitation-code
     volumes:
       - ./data:/data
       # - ./tls:/data/tls:ro

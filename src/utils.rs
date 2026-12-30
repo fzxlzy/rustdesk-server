@@ -16,6 +16,8 @@ Available Commands:
     validatekeypair [public key] [secret key]    Validate an existing keypair
     doctor [rustdesk-server]                     Check for server connection problems
     adduser [username] [password]                Create an account for the account API
+    listusers                                    List existing accounts
+    passwd [username] [password]                 Change an account password
     init [username] [password]                   One-shot setup: API secret + first account
                                                  (omit password to generate a random one)"
     );
@@ -177,6 +179,35 @@ fn main() {
                 process::exit(0x0001);
             }
             println!("User '{}' created", args[2]);
+        }
+        "listusers" => match hbbs::api::list_users_cli() {
+            Ok(users) => {
+                if users.is_empty() {
+                    println!("No accounts yet. Use 'rustdesk-utils adduser <name> <password>'.");
+                } else {
+                    users.iter().for_each(|u| println!("{u}"));
+                }
+            }
+            Err(e) => {
+                println!("ERROR: {e}");
+                process::exit(0x0001);
+            }
+        },
+        "passwd" => {
+            if args.len() <= 3 {
+                error_then_help("You must supply username and the new password");
+            }
+            match hbbs::api::passwd_cli(&args[2], &args[3]) {
+                Ok(true) => println!("Password updated for '{}'", args[2]),
+                Ok(false) => {
+                    println!("ERROR: no such account '{}'", args[2]);
+                    process::exit(0x0001);
+                }
+                Err(e) => {
+                    println!("ERROR: {e}");
+                    process::exit(0x0001);
+                }
+            }
         }
         "init" => {
             let username = args.get(2).map(|s| s.as_str()).unwrap_or("admin");

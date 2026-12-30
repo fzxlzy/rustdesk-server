@@ -280,12 +280,54 @@ server, so no client-side code change is needed.
 | `API_SECRET` | *(generated)* | Secret used to sign access tokens. When unset, a random key is written to `api_secret.key` in the working directory. Keep this file when deploying, otherwise existing tokens are invalidated. |
 | `API_ADMIN_USER` | `admin` | Bootstrap account name, created only when the account table is empty. |
 | `API_ADMIN_PASSWORD` | *(none)* | When set and no account exists, creates the bootstrap account on startup. Prefer `rustdesk-utils adduser` instead of keeping a password in the environment. |
+| `API_REGISTER_TOKEN` | *(none)* | Invitation code that enables self-service account creation. **Empty (default) means registration is closed.** When set, `GET /register` serves a sign-up page and `POST /api/register` accepts new accounts only with a matching token. |
 
-Create accounts with:
+### Creating accounts
+
+There are three channels; the first is the day-to-day one for an organization.
+
+**1. Self-service sign-up (recommended for members).** Set an invitation code
+on hbbs and hand out the link together with the code:
 
 ```bash
-rustdesk-utils adduser alice 'a-strong-password'
+# in the hbbs environment
+API_REGISTER_TOKEN=join-my-org
+# registration page: https://<host>:21114/register
 ```
+
+The Flutter client shows a **创建账号** entry on its login dialog in a private
+build (the URL is injected by `private_build.py`). Members fill in username,
+password (at least 8 characters) and the invitation code; the account is
+created immediately with `is_admin = false`. No client-side code or extra
+service is needed. Rotate or clear `API_REGISTER_TOKEN` to close the channel.
+Requests are throttled per source IP (5 failures / 5 minutes), with username
+and password validation before anything is written.
+
+```bash
+# scripting / automation
+curl -sk -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"a-strong-password","token":"join-my-org"}' \
+  https://<host>:21114/api/register
+```
+
+**2. Admin CLI** (works with the Docker image too, since it ships
+`rustdesk-utils`):
+
+```bash
+rustdesk-utils adduser alice 'a-strong-password'   # create
+rustdesk-utils listusers                           # list accounts
+rustdesk-utils passwd alice 'new-password'         # change password
+# Docker:
+docker exec -w /data hbbs rustdesk-utils adduser alice 'a-strong-password'
+```
+
+Note that `rustdesk-utils` reads `DB_URL`, so in the container use `-w /data`
+(or set `DB_URL=/data/db_v2.sqlite3`) to reach the same database as hbbs.
+
+**3. One-shot bootstrap** on a fresh deployment: `rustdesk-utils init
+[username] [password]` (generates a random password when omitted) or
+`API_ADMIN_USER` / `API_ADMIN_PASSWORD`, which create the first account only
+when the table is empty.
 
 The client reports its own `id`, `uuid` and `deviceInfo` on `POST /api/login`
 and `POST /api/currentUser`. Every device is (re)assigned to the account that
@@ -294,7 +336,7 @@ first successful connection with "remember password", the client syncs its
 connection hash through `PUT /api/ab/peer/update/<guid>`; from then on any
 device of the same account connects without typing a password.
 
-Endpoints: `/api/login`, `/api/login-options`, `/api/currentUser`,
+Endpoints: `/register` (sign-up page), `/api/register`, `/api/login`, `/api/login-options`, `/api/currentUser`,
 `/api/logout`, `/api/ab/personal`, `/api/ab/shared/profiles`, `/api/ab/peers`,
 `/api/ab/tags/:guid`, `/api/ab/settings`, `/api/ab/peer/update/:guid`,
 `/api/heartbeat`. Tokens are JWTs valid for 30 days and are revoked on logout.
