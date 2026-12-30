@@ -377,6 +377,7 @@ pub async fn list_devices(headers: HeaderMap) -> Response {
             };
             json!({
                 "id": d.id,
+                "uuid": d.uuid,
                 "alias": d.alias,
                 "note": d.note,
                 "hostname": hostname,
@@ -398,7 +399,7 @@ pub async fn list_devices(headers: HeaderMap) -> Response {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct CreateUserRequest {
+pub struct CreateUserRequest {
     #[serde(default)]
     username: String,
     #[serde(default)]
@@ -457,7 +458,7 @@ pub async fn create_user(headers: HeaderMap, Json(req): Json<CreateUserRequest>)
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct UpdateUserRequest {
+pub struct UpdateUserRequest {
     #[serde(default)]
     password: String,
     #[serde(default)]
@@ -603,7 +604,7 @@ pub async fn revoke_user(headers: HeaderMap, Path(id): Path<String>) -> Response
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct UpdateDeviceRequest {
+pub struct UpdateDeviceRequest {
     #[serde(default)]
     user_id: Option<i64>,
     #[serde(default)]
