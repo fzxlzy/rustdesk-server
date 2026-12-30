@@ -149,18 +149,18 @@ fn record_register_success(ip: IpAddr) {
     attempts.remove(&ip);
 }
 
-struct ApiState {
-    db: Database,
-    secret: String,
+pub(crate) struct ApiState {
+    pub(crate) db: Database,
+    pub(crate) secret: String,
     /// hbbs public key, delivered to clients after a successful login so the
     /// only thing that has to be configured on a client is the API address.
-    server_key: String,
+    pub(crate) server_key: String,
     /// Rendezvous (ID) server host delivered on login, applied to the client's
     /// `custom-rendezvous-server` option.
-    rendezvous_server: String,
+    pub(crate) rendezvous_server: String,
     /// Relay server host delivered on login, applied to the client's
     /// `relay-server` option.
-    relay_server: String,
+    pub(crate) relay_server: String,
 }
 
 static STATE: OnceLock<ApiState> = OnceLock::new();
@@ -291,19 +291,19 @@ struct PeerUpdate {
     alias: String,
 }
 
-fn resp(status: StatusCode, value: Value) -> Response {
+pub(crate) fn resp(status: StatusCode, value: Value) -> Response {
     (status, Json(value)).into_response()
 }
 
-fn ok(value: Value) -> Response {
+pub(crate) fn ok(value: Value) -> Response {
     resp(StatusCode::OK, value)
 }
 
-fn fail(status: StatusCode, msg: &str) -> Response {
+pub(crate) fn fail(status: StatusCode, msg: &str) -> Response {
     resp(status, json!({ "error": msg }))
 }
 
-fn state() -> Result<&'static ApiState, Response> {
+pub(crate) fn state() -> Result<&'static ApiState, Response> {
     STATE
         .get()
         .ok_or_else(|| fail(StatusCode::INTERNAL_SERVER_ERROR, "API is not initialized"))
@@ -360,7 +360,7 @@ fn auth(headers: &HeaderMap) -> Result<(i64, String), Response> {
     Ok((data.claims.sub, token.to_owned()))
 }
 
-async fn auth_user(headers: &HeaderMap) -> Result<ApiUser, Response> {
+pub(crate) async fn auth_user(headers: &HeaderMap) -> Result<ApiUser, Response> {
     let (user_id, token) = auth(headers)?;
     let st = state()?;
     let valid = st
@@ -488,7 +488,7 @@ fn register_token() -> String {
     crate::common::get_arg("API_REGISTER_TOKEN")
 }
 
-fn validate_new_account(username: &str, password: &str) -> Result<(), &'static str> {
+pub(crate) fn validate_new_account(username: &str, password: &str) -> Result<(), &'static str> {
     if !(3..=32).contains(&username.len())
         || !username
             .chars()
@@ -710,9 +710,22 @@ async fn ab_peers(
         Ok(st) => st,
         Err(r) => return r,
     };
-    let devices = match st.db.list_api_devices(user.id).await {
-        Ok(devices) => devices,
-        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    // An admin account is the "full permissions" role: its address book holds
+    // every device in the organization, so it can reach any PC without having
+    // to be assigned those devices one by one.
+    let devices: Vec<(ApiDevice, String)> = if user.is_admin {
+        match st.db.list_all_api_devices().await {
+            Ok(devices) => devices,
+            Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        }
+    } else {
+        match st.db.list_api_devices(user.id).await {
+            Ok(devices) => devices,
+            Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        }
+        .into_iter()
+        .map(|d| (d, user.username.clone()))
+        .collect()
     };
     let total = devices.len();
     let current: usize = params
@@ -730,7 +743,7 @@ async fn ab_peers(
         .iter()
         .skip(start)
         .take(page_size)
-        .map(|d| peer_json(d, &user.username))
+        .map(|(d, owner)| peer_json(d, owner))
         .collect();
     ok(json!({ "total": total, "data": data }))
 }
@@ -804,6 +817,25 @@ fn router() -> Router {
         .route("/api/audit/:typ", any(accepted))
         .route("/api/audit", any(accepted))
         .route("/api/switch-grant", any(accepted))
+        // Administration console. Every /api/admin/* handler re-checks
+        // `is_admin`; the page itself is public and authenticates via
+        // /api/login with an admin account.
+        .route("/admin", get(crate::admin::admin_page))
+        .route("/api/admin/overview", get(crate::admin::overview))
+        .route("/api/admin/users", get(crate::admin::list_users))
+        .route("/api/admin/devices", get(crate::admin::list_devices))
+        .route("/api/admin/user/create", post(crate::admin::create_user))
+        .route("/api/admin/user/:id/update", post(crate::admin::update_user))
+        .route("/api/admin/user/:id/delete", post(crate::admin::delete_user))
+        .route("/api/admin/user/:id/revoke", post(crate::admin::revoke_user))
+        .route(
+            "/api/admin/device/:id/update",
+            post(crate::admin::update_device),
+        )
+        .route(
+            "/api/admin/device/:id/delete",
+            post(crate::admin::delete_device),
+        )
 }
 
 fn load_secret() -> ResultType<String> {

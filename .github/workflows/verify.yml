@@ -154,6 +154,93 @@ jobs:
             -d '{"username":"bob","password":"bob-password"}' "$API/login")
           test "$STATUS" = "200"
 
+          # Administration console: admin-only management API, role changes,
+          # and free device assignment between accounts.
+          ADMIN_PAGE=$(curl -kfsS "https://127.0.0.1:23114/admin")
+          case "$ADMIN_PAGE" in
+            *管理后台*) ;;
+            *) echo "admin page missing" >&2; exit 1 ;;
+          esac
+          ADMIN_TOKEN=$(curl -kfsS -H 'Content-Type: application/json' \
+            -d '{"username":"alice","password":"correct-password"}' "$API/login" | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          BOB_TOKEN=$(curl -kfsS -H 'Content-Type: application/json' \
+            -d '{"username":"bob","password":"bob-password"}' "$API/login" | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          AH="Authorization: Bearer $ADMIN_TOKEN"
+          BH="Authorization: Bearer $BOB_TOKEN"
+
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H "$BH" "$API/admin/users")
+          test "$STATUS" = "403"
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H "$BH" -H 'Content-Type: application/json' \
+            -d '{"username":"eve","password":"eve-password"}' "$API/admin/user/create")
+          test "$STATUS" = "403"
+
+          curl -kfsS -H "$AH" "$API/admin/overview" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["users"] == 2; assert d["admins"] == 1; assert d["devices"] == 1'
+          curl -kfsS -H "$AH" "$API/admin/users" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; a=[u for u in d if u["username"]=="alice"][0]; b=[u for u in d if u["username"]=="bob"][0]; assert a["is_admin"] and a["device_count"]==1; assert not b["is_admin"] and b["device_count"]==0'
+          curl -kfsS -H "$AH" "$API/admin/devices" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]==1; assert d["data"][0]["id"]=="123456789"; assert d["data"][0]["owner"]=="alice"; assert len(d["users"])==2'
+
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H "$AH" -H 'Content-Type: application/json' \
+            -d '{"username":"eve","password":"short"}' "$API/admin/user/create")
+          test "$STATUS" = "400"
+          curl -kfsS -H "$AH" -H 'Content-Type: application/json' \
+            -d '{"username":"eve","password":"eve-password","display_name":"Eve"}' "$API/admin/user/create" | \
+            python3 -c 'import json,sys; assert json.load(sys.stdin)["id"] > 0'
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H "$AH" -H 'Content-Type: application/json' \
+            -d '{"username":"eve","password":"eve-password"}' "$API/admin/user/create")
+          test "$STATUS" = "409"
+          EVE_ID=$(curl -kfsS -H "$AH" "$API/admin/users" | \
+            python3 -c 'import json,sys; print([u["id"] for u in json.load(sys.stdin)["data"] if u["username"]=="eve"][0])')
+          ALICE_ID=$(curl -kfsS -H "$AH" "$API/admin/users" | \
+            python3 -c 'import json,sys; print([u["id"] for u in json.load(sys.stdin)["data"] if u["username"]=="alice"][0])')
+
+          # Assign the device to eve: it shows up in eve's address book, while
+          # admin alice keeps seeing it (admin = full permissions).
+          curl -kfsS -X POST -H "$AH" -H 'Content-Type: application/json' \
+            -d "{\"user_id\":$EVE_ID,\"alias\":\"ci-pc\"}" "$API/admin/device/123456789/update" >/dev/null
+          curl -kfsS -H "$AH" "$API/admin/devices" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin)["data"][0]; assert d["owner"]=="eve"; assert d["alias"]=="ci-pc"'
+          EVE_TOKEN=$(curl -kfsS -H 'Content-Type: application/json' \
+            -d '{"username":"eve","password":"eve-password"}' "$API/login" | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          EVE_GUID=$(curl -kfsS -X POST -H "Authorization: Bearer $EVE_TOKEN" \
+            "$API/ab/personal" | python3 -c 'import json,sys; print(json.load(sys.stdin)["guid"])')
+          curl -kfsS -X POST -H "Authorization: Bearer $EVE_TOKEN" \
+            "$API/ab/peers?current=1&pageSize=100&ab=$EVE_GUID" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]==1; assert d["data"][0]["id"]=="123456789"; assert d["data"][0]["loginName"]=="eve"'
+          ALICE_GUID=$(curl -kfsS -X POST -H "$AH" "$API/ab/personal" | \
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["guid"])')
+          curl -kfsS -X POST -H "$AH" "$API/ab/peers?current=1&pageSize=100&ab=$ALICE_GUID" | \
+            python3 -c 'import json,sys; assert json.load(sys.stdin)["total"]==1'
+
+          # Grant / revoke the full-permissions role; protect the last admin.
+          curl -kfsS -X POST -H "$AH" -H 'Content-Type: application/json' \
+            -d '{"is_admin":true}' "$API/admin/user/$EVE_ID/update" >/dev/null
+          curl -kfsS -H "$AH" "$API/admin/users" | \
+            python3 -c 'import json,sys; assert [u for u in json.load(sys.stdin)["data"] if u["username"]=="eve"][0]["is_admin"]'
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -X POST -H "$AH" -H 'Content-Type: application/json' \
+            -d '{"is_admin":false}' "$API/admin/user/$ALICE_ID/update")
+          test "$STATUS" = "400"
+          curl -kfsS -X POST -H "$AH" -H 'Content-Type: application/json' \
+            -d '{"is_admin":false}' "$API/admin/user/$EVE_ID/update" >/dev/null
+
+          curl -kfsS -X POST -H "$AH" -H 'Content-Type: application/json' \
+            -d '{}' "$API/admin/user/$EVE_ID/revoke" >/dev/null
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $EVE_TOKEN" "$API/ab/personal")
+          test "$STATUS" = "401"
+          STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -X POST -H "$AH" \
+            -H 'Content-Type: application/json' -d '{}' "$API/admin/user/$ALICE_ID/delete")
+          test "$STATUS" = "400"
+          curl -kfsS -X POST -H "$AH" -H 'Content-Type: application/json' \
+            -d '{}' "$API/admin/user/$EVE_ID/delete" >/dev/null
+          curl -kfsS -H "$AH" "$API/admin/devices" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]==0; assert len(d["users"])==2'
+          echo "Admin console smoke test passed"
+
           STATUS=$(curl -ksS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
             -d '{"username":"alice","password":"wrong-password"}' "$API/login")
           test "$STATUS" = "401"

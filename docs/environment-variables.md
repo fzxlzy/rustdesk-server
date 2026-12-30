@@ -366,12 +366,62 @@ first successful connection with "remember password", the client syncs its
 connection hash through `PUT /api/ab/peer/update/<guid>`; from then on any
 device of the same account connects without typing a password.
 
-Endpoints: `/register` (sign-up page), `/api/register`, `/api/login`, `/api/login-options`, `/api/currentUser`,
-`/api/logout`, `/api/ab/personal`, `/api/ab/shared/profiles`, `/api/ab/peers`,
-`/api/ab/tags/:guid`, `/api/ab/settings`, `/api/ab/peer/update/:guid`,
-`/api/heartbeat`. Tokens are JWTs valid for 30 days and are revoked on logout.
+Endpoints: `/register` (sign-up page), `/admin` (admin console page), `/api/register`,
+`/api/login`, `/api/login-options`, `/api/currentUser`, `/api/logout`,
+`/api/ab/*`, `/api/heartbeat`, `/api/admin/*`. Tokens are JWTs valid for 30 days
+and are revoked on logout.
 
 New tables in the same SQLite database: `api_user`, `api_device`, `api_token`.
+
+### Administration console
+
+Open `https://<host>:21114/admin` and sign in with any account whose
+`is_admin` is true (the first account created by `rustdesk-utils init` /
+`API_ADMIN_PASSWORD` is an admin). **There is no extra service, port, secret or
+environment variable**: the page is served by hbbs itself and authenticates
+through the normal `/api/login`, so it inherits the existing TLS setup, login
+rate limiting and the `api_token` revocation used by the client.
+
+Two permission levels:
+
+| Role | Address book | Console |
+|---|---|---|
+| Normal account | Only the devices assigned to it | No access (HTTP 403 on `/api/admin/*`) |
+| Admin (`is_admin = 1`) | **Every device in the organization** | Full management |
+
+Granting the admin role is therefore the "all permissions" switch: the admin
+account can see and control all PCs from the RustDesk client's address book
+without any per-device assignment. All `/api/admin/*` handlers re-check the
+role on every request; loading the HTML page grants nothing by itself.
+
+What the console can do:
+
+- Overview: account count, admin count, device count, online device count.
+- List all accounts and all registered devices (RustDesk ID, hostname / OS,
+  owning account, online status, last online, alias, note, remembered-password
+  flag).
+- Create accounts (optionally directly as admin), change passwords and display
+  names, grant / revoke the admin role, force-logout an account (delete all its
+  tokens), delete an account.
+- Freely assign any device to any account, and edit aliases / notes or remove a
+  device record. A removed or re-assigned device re-registers automatically at
+  its next login, so no device is ever permanently lost.
+
+Guard rails: an admin cannot delete itself, revoke its own admin role, or
+remove the last remaining admin; deleting an account also removes its tokens
+and device rows. Management endpoints:
+
+```
+GET  /api/admin/overview
+GET  /api/admin/users
+GET  /api/admin/devices
+POST /api/admin/user/create
+POST /api/admin/user/:id/update      { password?, display_name?, is_admin? }
+POST /api/admin/user/:id/delete
+POST /api/admin/user/:id/revoke
+POST /api/admin/device/:id/update    { user_id?, alias?, note? }
+POST /api/admin/device/:id/delete
+```
 
 ### HTTPS and login protection
 

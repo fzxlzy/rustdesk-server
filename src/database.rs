@@ -439,6 +439,156 @@ impl Database {
             .await?;
         Ok(())
     }
+
+    // ---- Administration console -------------------------------------------
+    // These are only reachable through /api/admin/*, which requires an
+    // `is_admin` account. They are kept here so all SQL stays in one place.
+
+    /// Every registered device together with its owning account name. Used by
+    /// the admin console and by the address book of admin accounts.
+    pub async fn list_all_api_devices(&self) -> ResultType<Vec<(ApiDevice, String)>> {
+        let mut conn = self.pool.get().await?;
+        let rows = sqlx::query(
+            "select d.id, d.user_id, d.uuid, d.info, d.alias, d.note, d.hash,
+                    coalesce(p.status,
+                        case when julianday('now') - julianday(d.last_online) <= 2.0 / 1440.0
+                             then 1 else 0 end) as status,
+                    d.last_online,
+                    coalesce(u.username, '') as owner
+             from api_device d
+             left join peer p on p.id = d.id
+             left join api_user u on u.id = d.user_id
+             order by d.last_online desc",
+        )
+        .fetch_all(conn.deref_mut())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    ApiDevice {
+                        id: r.get("id"),
+                        user_id: r.get("user_id"),
+                        uuid: r.get("uuid"),
+                        info: r.get("info"),
+                        alias: r.get("alias"),
+                        note: r.get("note"),
+                        hash: r.get("hash"),
+                        status: r.get("status"),
+                        last_online: r.get("last_online"),
+                    },
+                    r.get("owner"),
+                )
+            })
+            .collect())
+    }
+
+    pub async fn count_api_admins(&self) -> ResultType<i64> {
+        let mut conn = self.pool.get().await?;
+        let row = sqlx::query("select count(*) as n from api_user where is_admin = 1")
+            .fetch_one(conn.deref_mut())
+            .await?;
+        Ok(row.get("n"))
+    }
+
+    pub async fn set_api_user_admin(&self, id: i64, admin: bool) -> ResultType<bool> {
+        let mut conn = self.pool.get().await?;
+        let res = sqlx::query("update api_user set is_admin = ? where id = ?")
+            .bind(if admin { 1 } else { 0 })
+            .bind(id)
+            .execute(conn.deref_mut())
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn update_api_user_password_by_id(
+        &self,
+        id: i64,
+        password_hash: &str,
+    ) -> ResultType<bool> {
+        let mut conn = self.pool.get().await?;
+        let res = sqlx::query("update api_user set password_hash = ? where id = ?")
+            .bind(password_hash)
+            .bind(id)
+            .execute(conn.deref_mut())
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn update_api_user_display_name(&self, id: i64, name: &str) -> ResultType<bool> {
+        let mut conn = self.pool.get().await?;
+        let res = sqlx::query("update api_user set display_name = ? where id = ?")
+            .bind(name)
+            .bind(id)
+            .execute(conn.deref_mut())
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn delete_api_tokens_by_user(&self, user_id: i64) -> ResultType<()> {
+        let mut conn = self.pool.get().await?;
+        sqlx::query("delete from api_token where user_id = ?")
+            .bind(user_id)
+            .execute(conn.deref_mut())
+            .await?;
+        Ok(())
+    }
+
+    /// Remove an account, its tokens and its device rows. The devices are not
+    /// lost: `register_api_device` re-registers them (with a new owner) the
+    /// next time that client logs in.
+    pub async fn delete_api_user(&self, id: i64) -> ResultType<bool> {
+        let mut conn = self.pool.get().await?;
+        let c = conn.deref_mut();
+        sqlx::query("delete from api_token where user_id = ?")
+            .bind(id)
+            .execute(&mut *c)
+            .await?;
+        sqlx::query("delete from api_device where user_id = ?")
+            .bind(id)
+            .execute(&mut *c)
+            .await?;
+        let res = sqlx::query("delete from api_user where id = ?")
+            .bind(id)
+            .execute(&mut *c)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Admin-side device edit. `None` means "leave this column unchanged",
+    /// which maps cleanly onto `coalesce(?, column)` with nullable binds.
+    pub async fn admin_update_api_device(
+        &self,
+        id: &str,
+        user_id: Option<i64>,
+        alias: Option<&str>,
+        note: Option<&str>,
+    ) -> ResultType<bool> {
+        let mut conn = self.pool.get().await?;
+        let res = sqlx::query(
+            "update api_device set
+                user_id = coalesce(?, user_id),
+                alias = coalesce(?, alias),
+                note = coalesce(?, note)
+             where id = ?",
+        )
+        .bind(user_id)
+        .bind(alias)
+        .bind(note)
+        .bind(id)
+        .execute(conn.deref_mut())
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn delete_api_device(&self, id: &str) -> ResultType<bool> {
+        let mut conn = self.pool.get().await?;
+        let res = sqlx::query("delete from api_device where id = ?")
+            .bind(id)
+            .execute(conn.deref_mut())
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
 }
 
 #[cfg(test)]

@@ -11,6 +11,8 @@ version: '3'
 # servers never needs a client rebuild. For production, mount a trusted PEM
 # certificate and set API_TLS_CERT / API_TLS_KEY on hbbs, then build the client
 # with --api https://<host>:21114. Plain HTTP is for isolated testing only.
+# Admin console: https://<host>:21114/admin — sign in with the admin account
+# created by `rustdesk-utils init` to manage accounts, permissions and devices.
 
 networks:
   rustdesk-net:
