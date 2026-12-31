@@ -180,4 +180,45 @@ impl PeerMap {
     pub(crate) async fn is_in_memory(&self, id: &str) -> bool {
         self.map.read().await.contains_key(id)
     }
+
+    /// Apply a custom-ID change requested over TCP. The caller has already
+    /// validated the new id format and the old/new ids differ.
+    ///
+    /// Identity is proven by the machine uuid of the old peer, so a device can
+    /// only rename itself. The in-memory map key and the `peer` row move
+    /// together; a stale row already holding the new id is replaced.
+    #[inline]
+    pub(crate) async fn change_id(
+        &self,
+        old_id: &str,
+        new_id: &str,
+        uuid: &Bytes,
+    ) -> register_pk_response::Result {
+        let peer = match self.get(old_id).await {
+            Some(p) => p,
+            None => return register_pk_response::Result::UUID_MISMATCH,
+        };
+        {
+            let r = peer.read().await;
+            if r.uuid.is_empty() || &r.uuid != uuid || r.guid.is_empty() {
+                return register_pk_response::Result::UUID_MISMATCH;
+            }
+        }
+        if let Some(existing) = self.get(new_id).await {
+            let r = existing.read().await;
+            if !r.uuid.is_empty() && &r.uuid != uuid {
+                return register_pk_response::Result::ID_EXISTS;
+            }
+        }
+        if let Err(err) = self.db.rename_peer(old_id, new_id).await {
+            log::error!("db.rename_peer failed: {}", err);
+            return register_pk_response::Result::SERVER_ERROR;
+        }
+        let mut map = self.map.write().await;
+        if let Some(p) = map.remove(old_id) {
+            map.insert(new_id.to_owned(), p);
+        }
+        log::info!("peer id changed {} -> {}", old_id, new_id);
+        register_pk_response::Result::OK
+    }
 }

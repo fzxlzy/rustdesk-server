@@ -309,8 +309,26 @@ ignore unknown fields, so responses remain compatible.
 clients pick up the new key at their next login or session restore. The two
 host fields come from `API_RENDEZVOUS_SERVER` / `API_RELAY_SERVER`, falling
 back to `-r` / `--relay-servers`. **With the standard Docker `RELAY` setting no
-extra configuration is needed.** If nothing is configured the fields are empty
-and the client keeps whatever it already has.
+extra configuration is needed.** When neither is set, the two fields are
+omitted (never sent as `""`) and the client derives them from its baked-in API
+address: same host, default hbbs 21116 and relay 21117 ports. A deployment
+that configures only one domain therefore still comes online; hbbs logs a
+warning in that case. `GET /api/health` echoes `key`, `rendezvous_server` and
+`relay_server` so an operator can verify what clients receive with one curl.
+
+### Custom numeric device IDs
+
+Upstream hbbs answers a TCP `RegisterPk` (the "Change ID" request) with
+`NOT_SUPPORT`, because custom IDs are a Pro feature. This server implements it:
+the client proves ownership with the machine uuid of its current ID, then the
+new ID is validated, checked for collisions, and applied to the in-memory peer
+map, the `peer` table and the account `api_device` table in one step.
+
+Private-build clients only accept **digits, 6-16 characters** for a custom ID
+(upstream keeps its letter-prefixed rule). The server enforces the same rule
+and returns `INVALID_ID_FORMAT`, `ID_EXISTS` or `UUID_MISMATCH` on failure.
+Changing an ID keeps the address book aligned, so no stale offline device is
+left behind.
 
 ### Creating accounts
 

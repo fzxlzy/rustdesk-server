@@ -102,7 +102,7 @@ jobs:
           API="https://127.0.0.1:23114/api"
 
           curl -kfsS --retry 30 --retry-connrefused --retry-delay 1 \
-            "$API/health" | python3 -c 'import json,sys; assert json.load(sys.stdin)["status"] == "ok"'
+            "$API/health" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"] == "ok"; assert d["rendezvous_server"] == "127.0.0.1"; assert d["relay_server"] == "127.0.0.1:23117"; assert d["key"].strip()'
           if curl -ksS --max-time 3 "http://127.0.0.1:23114/api/health" >/dev/null 2>&1; then
             echo "API unexpectedly accepts plaintext HTTP" >&2
             exit 1

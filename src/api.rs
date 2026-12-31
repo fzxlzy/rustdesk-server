@@ -224,11 +224,23 @@ fn host_only(server: &str) -> String {
 /// Fields merged into login / register / currentUser responses so the client
 /// can point itself at the right hbbs/hbbr without any build-time addresses.
 fn server_options(st: &ApiState) -> Value {
-    json!({
-        "key": st.server_key,
-        "rendezvous_server": st.rendezvous_server,
-        "relay_server": st.relay_server,
-    })
+    // Omit empty hosts rather than sending "". The Dart side ignores empty
+    // values and derives both hosts from its baked-in API address, so a
+    // deployment that only sets the API domain still gets online. Sending an
+    // empty string would look like a deliberate (and wrong) configuration.
+    let mut opts = json!({ "key": st.server_key });
+    if let Some(obj) = opts.as_object_mut() {
+        if !st.rendezvous_server.is_empty() {
+            obj.insert(
+                "rendezvous_server".to_owned(),
+                json!(st.rendezvous_server),
+            );
+        }
+        if !st.relay_server.is_empty() {
+            obj.insert("relay_server".to_owned(), json!(st.relay_server));
+        }
+    }
+    opts
 }
 
 /// Like `ok`, but always attaches the login-delivered server settings.
@@ -628,7 +640,21 @@ async fn login_options() -> Response {
 }
 
 async fn health() -> Response {
-    ok(json!({ "status": "ok" }))
+    // Expose the login-delivered hosts (plus the public key) so an operator can
+    // confirm what clients will receive with a single unauthenticated curl.
+    // This is diagnostic only: empty hosts are omitted and the client derives
+    // them from its API address.
+    let mut payload = json!({ "status": "ok" });
+    if let Ok(st) = state() {
+        if let (Some(dst), Some(src)) =
+            (payload.as_object_mut(), server_options(st).as_object())
+        {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    ok(payload)
 }
 
 async fn current_user(headers: HeaderMap, Json(req): Json<CurrentUserRequest>) -> Response {
@@ -1041,6 +1067,13 @@ pub fn start(bind: Option<IpAddr>, port: u16, server_key: String) {
                 rendezvous_server,
                 relay_server
             );
+            if rendezvous_server.is_empty() || relay_server.is_empty() {
+                log::warn!(
+                    "No relay host configured: set RELAY (hbbs -r), API_RENDEZVOUS_SERVER \
+                     or API_RELAY_SERVER to deliver explicit hosts. Until then clients \
+                     derive hbbs/relay from their API address."
+                );
+            }
             if STATE
                 .set(ApiState {
                     db,

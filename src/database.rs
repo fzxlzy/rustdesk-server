@@ -204,6 +204,17 @@ impl Database {
         Ok(())
     }
 
+    /// Rename the hbbs peer row after a successful custom-ID change.
+    /// `or replace` drops a stale row that happens to hold the new id.
+    pub async fn rename_peer(&self, old_id: &str, new_id: &str) -> ResultType<()> {
+        sqlx::query("update or replace peer set id = ? where id = ?")
+            .bind(new_id)
+            .bind(old_id)
+            .execute(self.pool.get().await?.deref_mut())
+            .await?;
+        Ok(())
+    }
+
     pub async fn count_api_users(&self) -> ResultType<i64> {
         let mut conn = self.pool.get().await?;
         let row = sqlx::query("select count(*) as n from api_user")
@@ -385,6 +396,23 @@ impl Database {
         let mut conn = self.pool.get().await?;
         sqlx::query("update api_device set last_online = current_timestamp where id = ?")
             .bind(id)
+            .execute(conn.deref_mut())
+            .await?;
+        Ok(())
+    }
+
+    /// Keep the address book in sync when a device changes its RustDesk ID.
+    /// `or ignore` protects an existing row for the new id, then the stale
+    /// old-id row is removed so it does not linger as an offline device.
+    pub async fn rename_api_device(&self, old_id: &str, new_id: &str) -> ResultType<()> {
+        let mut conn = self.pool.get().await?;
+        sqlx::query("update or ignore api_device set id = ? where id = ?")
+            .bind(new_id)
+            .bind(old_id)
+            .execute(conn.deref_mut())
+            .await?;
+        sqlx::query("delete from api_device where id = ?")
+            .bind(old_id)
             .execute(conn.deref_mut())
             .await?;
         Ok(())

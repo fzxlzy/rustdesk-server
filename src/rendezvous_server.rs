@@ -658,8 +658,8 @@ impl RendezvousServer {
                     msg_out.set_test_nat_response(res);
                     Self::send_to_sink(sink, msg_out).await;
                 }
-                Some(rendezvous_message::Union::RegisterPk(_)) => {
-                    let res = register_pk_response::Result::NOT_SUPPORT;
+                Some(rendezvous_message::Union::RegisterPk(rk)) => {
+                    let res = self.handle_register_pk_tcp(rk).await;
                     let mut msg_out = RendezvousMessage::new();
                     msg_out.set_register_pk_response(RegisterPkResponse {
                         result: res.into(),
@@ -671,6 +671,33 @@ impl RendezvousServer {
             }
         }
         false
+    }
+
+    /// Upstream returns NOT_SUPPORT for TCP `RegisterPk` because custom IDs are
+    /// a Pro feature. A private deployment supports them so a member can pick a
+    /// numeric ID that is easy to recognise in the shared address book.
+    async fn handle_register_pk_tcp(&self, rk: RegisterPk) -> register_pk_response::Result {
+        use register_pk_response::Result as R;
+        let old_id = rk.old_id.trim().to_owned();
+        let new_id = rk.id.trim().to_owned();
+        if old_id.is_empty() || rk.uuid.is_empty() {
+            return R::UUID_MISMATCH;
+        }
+        if !is_valid_private_id(&new_id) {
+            return R::INVALID_ID_FORMAT;
+        }
+        if new_id == old_id {
+            return R::OK;
+        }
+        let res = self.pm.change_id(&old_id, &new_id, &rk.uuid).await;
+        if matches!(res, R::OK) {
+            // Keep the account address book aligned with hbbs, otherwise the
+            // old id lingers as an offline device and the new one is unknown.
+            if let Err(err) = self.pm.db.rename_api_device(&old_id, &new_id).await {
+                log::error!("db.rename_api_device failed: {}", err);
+            }
+        }
+        res
     }
 
     #[inline]
@@ -1461,6 +1488,14 @@ async fn test_hbbs(addr: SocketAddr) -> ResultType<()> {
           }
         }
     }
+}
+
+/// Custom IDs in a private deployment are digits only, 6-16 characters.
+/// Keep this in sync with `changeIdDialog`'s rules and the client-side check
+/// in `ui_interface::change_id_shared_`.
+#[inline]
+fn is_valid_private_id(id: &str) -> bool {
+    id.len() >= 6 && id.len() <= 16 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[inline]
