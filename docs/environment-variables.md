@@ -281,7 +281,7 @@ servers never requires rebuilding the installer.
 | `API_TLS_KEY` | *(none)* | PEM private key matching `API_TLS_CERT`. Restrict file permissions and back it up securely. When both are unset the API warns and serves plain HTTP. |
 | `API_SECRET` | *(generated)* | Secret used to sign access tokens. When unset, a random key is written to `api_secret.key` in the working directory. Keep this file when deploying, otherwise existing tokens are invalidated. |
 | `API_ADMIN_USER` | `admin` | Bootstrap account name, created only when the account table is empty. |
-| `API_ADMIN_PASSWORD` | *(none)* | When set and no account exists, creates the bootstrap account on startup. Prefer `rustdesk-utils adduser` instead of keeping a password in the environment. |
+| `API_ADMIN_PASSWORD` | *(none)* | When set and no account exists, creates the bootstrap admin account on startup. Easiest Docker bootstrap (no CLI binary required); remove it again after the first start and avoid keeping a password in the environment long-term. |
 | `API_REGISTER_TOKEN` | *(none)* | Invitation code that enables self-service account creation. **Empty (default) means registration is closed.** When set, `GET /register` serves a sign-up page and `POST /api/register` accepts new accounts only with a matching token. |
 | `API_RENDEZVOUS_SERVER` | *(derived)* | hbbs (ID/rendezvous) host delivered on login and applied to `custom-rendezvous-server`. Defaults to the host part of `-r` / `--relay-servers` (`RELAY` in Docker). Set explicitly when hbbs uses a non-default port or lives on another host. |
 | `API_RELAY_SERVER` | *(derived)* | hbbr host delivered on login and applied to `relay-server`. Defaults to `-r` / `--relay-servers` (`RELAY`), and to `API_RENDEZVOUS_SERVER` when that is also empty. |
@@ -340,14 +340,24 @@ curl -sk -H 'Content-Type: application/json' \
   https://<host>:21114/api/register
 ```
 
-**2. Admin CLI** (works with the Docker image too, since it ships
-`rustdesk-utils`):
+**2. Admin CLI**. `rustdesk-utils` is a compiled binary (`cargo build
+--release`, or the GitHub Release tarball) and is **not** a system command or
+part of `$PATH`, so `rustdesk-utils: command not found` is expected on a plain
+shell. Use its path, or copy it to `/usr/local/bin` first:
 
 ```bash
-rustdesk-utils adduser alice 'a-strong-password'   # create
-rustdesk-utils listusers                           # list accounts
-rustdesk-utils passwd alice 'new-password'         # change password
-# Docker:
+# bare-metal, from the build directory / extracted release tarball
+./target/release/rustdesk-utils adduser alice 'a-strong-password'   # create
+./target/release/rustdesk-utils listusers                           # list
+./target/release/rustdesk-utils passwd alice 'new-password'          # change
+sudo install -m 755 target/release/rustdesk-utils /usr/local/bin/     # optional
+```
+
+The local Docker image only ships `rustdesk-utils` if you copied the binary
+into `docker/rootfs/usr/bin/` before `docker build` (the Dockerfile does
+`COPY rootfs /` and no binary is tracked in git). Once it is in the image:
+
+```bash
 docker exec -w /data hbbs rustdesk-utils adduser alice 'a-strong-password'
 ```
 
@@ -357,7 +367,9 @@ Note that `rustdesk-utils` reads `DB_URL`, so in the container use `-w /data`
 **3. One-shot bootstrap** on a fresh deployment: `rustdesk-utils init
 [username] [password]` (generates a random password when omitted) or
 `API_ADMIN_USER` / `API_ADMIN_PASSWORD`, which create the first account only
-when the table is empty.
+when the table is empty. **For Docker this environment-variable bootstrap is
+the simplest option**: it needs no CLI binary at all, and after the first
+login you can manage every account from `https://<host>:21114/admin`.
 
 The client reports its own `id`, `uuid` and `deviceInfo` on `POST /api/login`
 and `POST /api/currentUser`. Every device is (re)assigned to the account that

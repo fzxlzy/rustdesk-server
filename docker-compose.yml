@@ -23,8 +23,10 @@ services:
     container_name: hbbs
     image: rustdesk-server-private:local
     build:
-      context: .
-      dockerfile: docker/Dockerfile
+      # docker/Dockerfile does "COPY rootfs /", so the build context must be
+      # the docker/ directory itself, not the repository root.
+      context: ./docker
+      dockerfile: Dockerfile
     ports:
       - 21114:21114   # account / address-book API
       - 21115:21115
@@ -33,6 +35,11 @@ services:
       - 21118:21118
     environment:
       RELAY: rustdesk.example.com:21117
+      # Easiest first-account bootstrap (no rustdesk-utils needed): set a
+      # password here, restart once, then remove it. Only takes effect while
+      # the account table is empty; the created account is an admin.
+      # API_ADMIN_USER: admin
+      # API_ADMIN_PASSWORD: change-this-strong-password
       # API_TLS_CERT: /data/tls/fullchain.pem
       # API_TLS_KEY: /data/tls/privkey.pem
       # Enable self-service sign-up at https://<host>:21114/register:
