@@ -120,6 +120,17 @@ jobs:
             "$API/ab/peers?current=1&pageSize=100&ab=$AB_GUID" | \
             python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"] == 1; assert d["data"][0]["id"] == "123456789"; assert d["data"][0]["status"] == 1'
 
+          # Group tab: these must answer with JSON, not a 404 with an empty body
+          # (Dart jsonDecode's the body and reports a FormatException).
+          curl -kfsS -H "Authorization: Bearer $TOKEN" "$API/device-group/accessible" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]==0 and d["data"]==[]'
+          curl -kfsS -H "Authorization: Bearer $TOKEN" \
+            "$API/users?current=1&pageSize=100&accessible=&status=1" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]>=1; assert any(u["name"]=="alice" for u in d["data"])'
+          curl -kfsS -H "Authorization: Bearer $TOKEN" \
+            "$API/peers?current=1&pageSize=100&accessible=&status=1" | \
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["total"]==1; assert d["data"][0]["id"]=="123456789"'
+
           curl -kfsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
             -d '{"id":"123456789","uuid":""}' "$API/currentUser" | \
             python3 -c 'import json,sys; import json as j; d=json.load(sys.stdin); assert d["name"] == "alice"; assert d["key"].strip(); assert d["rendezvous_server"] == "127.0.0.1"; assert d["relay_server"] == "127.0.0.1:23117"'

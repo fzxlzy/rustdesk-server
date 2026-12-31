@@ -695,10 +695,55 @@ async fn ab_tags(headers: HeaderMap, Path(guid): Path<String>) -> Response {
     ok(json!([]))
 }
 
-async fn ab_peers(
-    headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
-) -> Response {
+/// Devices the account may see, paired with the owner's username.
+/// An admin account is the "full permissions" role: its address book holds
+/// every device in the organization, so it can reach any PC without having
+/// to be assigned those devices one by one.
+async fn visible_devices(
+    st: &'static ApiState,
+    user: &ApiUser,
+) -> Result<Vec<(ApiDevice, String)>, Response> {
+    if user.is_admin {
+        st.db
+            .list_all_api_devices()
+            .await
+            .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+    } else {
+        let devices = st
+            .db
+            .list_api_devices(user.id)
+            .await
+            .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        Ok(devices
+            .into_iter()
+            .map(|d| (d, user.username.clone()))
+            .collect())
+    }
+}
+
+fn page_start(params: &HashMap<String, String>) -> usize {
+    let current: usize = params
+        .get("current")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+        .max(1);
+    let page_size: usize = params
+        .get("pageSize")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100)
+        .max(1);
+    (current - 1).saturating_mul(page_size)
+}
+
+fn page_size(params: &HashMap<String, String>) -> usize {
+    params
+        .get("pageSize")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100)
+        .max(1)
+}
+
+async fn ab_peers(headers: HeaderMap, Query(params): Query<HashMap<String, String>>) -> Response {
     let user = match auth_user(&headers).await {
         Ok(user) => user,
         Err(r) => return r,
@@ -710,40 +755,117 @@ async fn ab_peers(
         Ok(st) => st,
         Err(r) => return r,
     };
-    // An admin account is the "full permissions" role: its address book holds
-    // every device in the organization, so it can reach any PC without having
-    // to be assigned those devices one by one.
-    let devices: Vec<(ApiDevice, String)> = if user.is_admin {
-        match st.db.list_all_api_devices().await {
-            Ok(devices) => devices,
+    let devices = match visible_devices(st, &user).await {
+        Ok(devices) => devices,
+        Err(r) => return r,
+    };
+    let total = devices.len();
+    let data: Vec<Value> = devices
+        .iter()
+        .skip(page_start(&params))
+        .take(page_size(&params))
+        .map(|(d, owner)| peer_json(d, owner))
+        .collect();
+    ok(json!({ "total": total, "data": data }))
+}
+
+// ---- "Group" tab endpoints -------------------------------------------------
+//
+// The desktop client's group tab always queries these three paths. Upstream
+// hbbs has no such API, so a 404 with an empty body was jsonDecode'd by Dart
+// and surfaced as "HTTP 404, FormatException: Unexpected end of input".
+// Answer with the same pagination shape as the address book instead.
+
+/// No device-group feature in this deployment: an empty, successful list.
+async fn group_device_groups() -> Response {
+    ok(json!({ "total": 0, "data": [] }))
+}
+
+/// Accounts visible in the group tab. Admins see the whole organization;
+/// regular accounts only see themselves.
+async fn group_users(
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let user = match auth_user(&headers).await {
+        Ok(user) => user,
+        Err(r) => return r,
+    };
+    let st = match state() {
+        Ok(st) => st,
+        Err(r) => return r,
+    };
+    let users: Vec<ApiUser> = if user.is_admin {
+        match st.db.list_api_users().await {
+            Ok(users) => users,
             Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         }
     } else {
-        match st.db.list_api_devices(user.id).await {
-            Ok(devices) => devices,
-            Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        }
-        .into_iter()
-        .map(|d| (d, user.username.clone()))
-        .collect()
+        vec![user]
+    };
+    let data: Vec<Value> = users
+        .iter()
+        .skip(page_start(&params))
+        .take(page_size(&params))
+        .map(|u| {
+            json!({
+                "name": u.username,
+                "display_name": u.display_name,
+                "avatar": "",
+                "email": "",
+                "note": "",
+                "status": 1,
+                "is_admin": u.is_admin,
+            })
+        })
+        .collect();
+    ok(json!({ "total": users.len(), "data": data }))
+}
+
+/// Devices visible in the group tab, using the same visibility rules as the
+/// address book. `PeerPayload.toPeer` expects the raw device info as `info`.
+async fn group_peers(
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let user = match auth_user(&headers).await {
+        Ok(user) => user,
+        Err(r) => return r,
+    };
+    let st = match state() {
+        Ok(st) => st,
+        Err(r) => return r,
+    };
+    let devices = match visible_devices(st, &user).await {
+        Ok(devices) => devices,
+        Err(r) => return r,
     };
     let total = devices.len();
-    let current: usize = params
-        .get("current")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1)
-        .max(1);
-    let page_size: usize = params
-        .get("pageSize")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(100)
-        .max(1);
-    let start = (current - 1).saturating_mul(page_size);
     let data: Vec<Value> = devices
         .iter()
-        .skip(start)
-        .take(page_size)
-        .map(|(d, owner)| peer_json(d, owner))
+        .skip(page_start(&params))
+        .take(page_size(&params))
+        .map(|(d, owner)| {
+            let mut info: Value = serde_json::from_str(&d.info).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = info.as_object_mut() {
+                // Login deviceInfo usually carries "name", while
+                // PeerPayload.toPeer looks for "device_name".
+                if !obj.contains_key("device_name") {
+                    if let Some(name) = obj.get("name").cloned() {
+                        obj.insert("device_name".to_owned(), name);
+                    }
+                }
+            }
+            json!({
+                "id": d.id,
+                "info": info,
+                "status": 1,
+                "user": owner,
+                "user_name": owner,
+                "device_group_name": "",
+                "note": d.note,
+            })
+        })
         .collect();
     ok(json!({ "total": total, "data": data }))
 }
@@ -811,6 +933,10 @@ fn router() -> Router {
         .route("/api/ab/peers", any(ab_peers))
         .route("/api/ab/tags/:guid", any(ab_tags))
         .route("/api/ab/peer/update/:guid", put(ab_peer_update))
+        // Group tab: empty device groups, accessible users and peers.
+        .route("/api/device-group/accessible", get(group_device_groups))
+        .route("/api/users", get(group_users))
+        .route("/api/peers", get(group_peers))
         .route("/api/heartbeat", any(heartbeat))
         .route("/api/sysinfo", any(accepted))
         .route("/api/sysinfo_ver", any(accepted))

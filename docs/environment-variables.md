@@ -380,8 +380,13 @@ device of the same account connects without typing a password.
 
 Endpoints: `/register` (sign-up page), `/admin` (admin console page), `/api/register`,
 `/api/login`, `/api/login-options`, `/api/currentUser`, `/api/logout`,
-`/api/ab/*`, `/api/heartbeat`, `/api/admin/*`. Tokens are JWTs valid for 30 days
-and are revoked on logout.
+`/api/ab/*`, `/api/heartbeat`, `/api/admin/*`, plus the group-tab endpoints
+`/api/device-group/accessible` (always empty), `/api/users` and `/api/peers`
+(same account/device visibility as the address book). These three exist because
+the desktop client's group tab always queries them; a 404 with an empty body
+would be jsonDecode'd by Dart and shown as "HTTP 404, FormatException:
+Unexpected end of input". Tokens are JWTs valid for 30 days and are revoked on
+logout.
 
 New tables in the same SQLite database: `api_user`, `api_device`, `api_token`.
 
