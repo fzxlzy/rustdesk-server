@@ -34,6 +34,10 @@ services:
       - 21116:21116/udp
       - 21118:21118
     environment:
+      # MUST be replaced with your real domain. The API derives the hbbs and
+      # relay hosts delivered to clients on login from this value, so leaving
+      # the placeholder makes every client try to reach rustdesk.example.com
+      # and stay on "Connecting to the RustDesk network..." forever.
       RELAY: rustdesk.example.com:21117
       # Easiest first-account bootstrap (no rustdesk-utils needed): set a
       # password here, restart once, then remove it. Only takes effect while
